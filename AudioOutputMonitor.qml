@@ -32,6 +32,9 @@ PluginComponent {
             "msedge": "Microsoft Edge",
             "google-chrome": "Google Chrome",
             "google-chrome-stable": "Google Chrome",
+            "wechat": "WeChat",
+            "wechatappex": "WeChat",
+            "wxplayer": "WeChat",
             "deepchat.bin": "DeepChat",
             "kiro": "Kiro"
         };
@@ -39,6 +42,7 @@ PluginComponent {
             "org.valvesoftware.steam": "Steam",
             "com.tencent.qqmusic": "QQ Music",
             "com.tencent.qq": "QQ",
+            "com.tencent.wechat": "WeChat",
             "com.microsoft.edge": "Microsoft Edge"
         };
 
