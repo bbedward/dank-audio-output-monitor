@@ -1,0 +1,348 @@
+import QtQuick
+import Quickshell.Io
+import qs.Common
+import qs.Widgets
+import qs.Modules.Plugins
+
+PluginComponent {
+    id: root
+
+    layerNamespacePlugin: "audio-output-monitor"
+    property var streams: []
+    property int activeCount: 0
+    property bool pactlAvailable: true
+    property bool refreshPending: false
+
+    function requestRefresh() {
+        if (snapshotProcess.running) {
+            refreshPending = true;
+            return;
+        }
+        snapshotProcess.running = true;
+    }
+
+    function updateStreams(output) {
+        let snapshot;
+        try {
+            snapshot = JSON.parse(output || "[]");
+            pactlAvailable = true;
+        } catch (error) {
+            console.warn("AudioOutputMonitor: invalid pactl output:", error);
+            return;
+        }
+
+        const now = Date.now();
+        const previous = {};
+        for (const stream of streams)
+            previous[stream.key] = Object.assign({}, stream, { active: false });
+
+        for (const item of snapshot) {
+            const properties = item.properties || {};
+            const pid = properties["application.process.id"] || "";
+            const binary = properties["application.process.binary"] || "";
+            const application = properties["application.name"] || binary || "Unknown application";
+            const media = properties["media.name"] || properties["media.role"] || "Audio stream";
+            const key = application + "\u0000" + pid;
+            const active = !item.corked;
+            const existing = previous[key];
+
+            if (existing) {
+                existing.active = existing.active || active;
+                existing.muted = Boolean(item.mute);
+                existing.media = media;
+                existing.binary = binary;
+                if (active)
+                    existing.lastSeen = now;
+            } else {
+                previous[key] = {
+                    key: key,
+                    application: application,
+                    binary: binary,
+                    pid: pid,
+                    media: media,
+                    active: active,
+                    muted: Boolean(item.mute),
+                    lastSeen: now
+                };
+            }
+        }
+
+        let next = Object.keys(previous).map(key => previous[key]);
+        next.sort((a, b) => {
+            if (a.active !== b.active)
+                return a.active ? -1 : 1;
+            return b.lastSeen - a.lastSeen;
+        });
+        streams = next.slice(0, 30);
+        activeCount = streams.filter(stream => stream.active).length;
+    }
+
+    function clearHistory() {
+        streams = streams.filter(stream => stream.active);
+    }
+
+    function timeText(timestamp) {
+        if (!timestamp)
+            return "";
+        const elapsed = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+        if (elapsed < 5)
+            return "just now";
+        if (elapsed < 60)
+            return elapsed + "s ago";
+        if (elapsed < 3600)
+            return Math.floor(elapsed / 60) + "m ago";
+        return Qt.formatDateTime(new Date(timestamp), "HH:mm:ss");
+    }
+
+    Process {
+        id: snapshotProcess
+        command: ["pactl", "-f", "json", "list", "sink-inputs"]
+
+        stdout: StdioCollector {
+            onStreamFinished: root.updateStreams(text)
+        }
+
+        onExited: exitCode => {
+            if (exitCode !== 0)
+                root.pactlAvailable = false;
+            if (root.refreshPending) {
+                root.refreshPending = false;
+                Qt.callLater(root.requestRefresh);
+            }
+        }
+    }
+
+    Process {
+        id: eventProcess
+        running: true
+        command: ["pactl", "subscribe"]
+
+        stdout: SplitParser {
+            splitMarker: "\n"
+            onRead: data => {
+                if (data.indexOf("sink-input") >= 0)
+                    root.requestRefresh();
+            }
+        }
+
+        onExited: eventRestartTimer.restart()
+    }
+
+    Timer {
+        id: eventRestartTimer
+        interval: 2000
+        onTriggered: eventProcess.running = true
+    }
+
+    Timer {
+        interval: 3000
+        running: true
+        repeat: true
+        onTriggered: root.requestRefresh()
+    }
+
+    Timer {
+        interval: 10000
+        running: root.streams.length > 0
+        repeat: true
+        onTriggered: root.streams = root.streams.slice()
+    }
+
+    Component.onCompleted: requestRefresh()
+
+    horizontalBarPill: Component {
+        Row {
+            spacing: Theme.spacingXS
+
+            DankIcon {
+                name: root.activeCount > 0 ? "graphic_eq" : "volume_up"
+                color: root.activeCount > 0 ? Theme.primary : Theme.surfaceVariantText
+                size: root.iconSize
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            StyledText {
+                text: root.activeCount > 0 ? String(root.activeCount) : "Audio"
+                color: root.activeCount > 0 ? Theme.primary : Theme.surfaceVariantText
+                font.pixelSize: Theme.fontSizeMedium
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+    }
+
+    verticalBarPill: Component {
+        Column {
+            spacing: Theme.spacingXS
+
+            DankIcon {
+                name: root.activeCount > 0 ? "graphic_eq" : "volume_up"
+                color: root.activeCount > 0 ? Theme.primary : Theme.surfaceVariantText
+                size: root.iconSize
+                anchors.horizontalCenter: parent.horizontalCenter
+            }
+
+            StyledText {
+                text: String(root.activeCount)
+                color: root.activeCount > 0 ? Theme.primary : Theme.surfaceVariantText
+                font.pixelSize: Theme.fontSizeSmall
+                anchors.horizontalCenter: parent.horizontalCenter
+            }
+        }
+    }
+
+    popoutContent: Component {
+        PopoutComponent {
+            id: popout
+            headerText: "Audio output"
+            detailsText: root.activeCount > 0 ? root.activeCount + " active output application(s)" : "No application is currently outputting audio"
+            showCloseButton: true
+
+            Row {
+                width: parent.width
+                height: 34
+                spacing: Theme.spacingS
+
+                StyledText {
+                    width: parent.width - refreshButton.width - clearButton.width - parent.spacing * 2
+                    text: root.pactlAvailable ? "Recent activity is retained until cleared" : "pactl is unavailable"
+                    color: root.pactlAvailable ? Theme.surfaceVariantText : Theme.error
+                    font.pixelSize: Theme.fontSizeSmall
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                StyledRect {
+                    id: refreshButton
+                    width: 32
+                    height: 32
+                    radius: 16
+                    color: refreshArea.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+
+                    DankIcon {
+                        anchors.centerIn: parent
+                        name: "refresh"
+                        size: Theme.iconSize - 4
+                        color: Theme.surfaceText
+                    }
+
+                    MouseArea {
+                        id: refreshArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.requestRefresh()
+                    }
+                }
+
+                StyledRect {
+                    id: clearButton
+                    width: 32
+                    height: 32
+                    radius: 16
+                    color: clearArea.containsMouse ? Theme.errorHover : Theme.surfaceContainerHigh
+
+                    DankIcon {
+                        anchors.centerIn: parent
+                        name: "delete_sweep"
+                        size: Theme.iconSize - 4
+                        color: clearArea.containsMouse ? Theme.error : Theme.surfaceText
+                    }
+
+                    MouseArea {
+                        id: clearArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.clearHistory()
+                    }
+                }
+            }
+
+            Item {
+                width: parent.width
+                height: root.popoutHeight - popout.headerHeight - popout.detailsHeight - 34
+
+                StyledText {
+                    anchors.centerIn: parent
+                    visible: root.streams.length === 0
+                    text: "No audio output activity recorded"
+                    color: Theme.surfaceVariantText
+                    font.pixelSize: Theme.fontSizeMedium
+                }
+
+                ListView {
+                    anchors.fill: parent
+                    clip: true
+                    spacing: Theme.spacingXS
+                    model: root.streams
+
+                    delegate: StyledRect {
+                        required property var modelData
+                        width: ListView.view.width
+                        height: 72
+                        radius: Theme.cornerRadius
+                        color: modelData.active ? Theme.primaryContainer : Theme.surfaceContainerHigh
+
+                        Rectangle {
+                            id: statusDot
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spacingM
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 10
+                            height: 10
+                            radius: 5
+                            color: modelData.active ? Theme.primary : Theme.outline
+                        }
+
+                        Column {
+                            anchors.left: statusDot.right
+                            anchors.leftMargin: Theme.spacingM
+                            anchors.right: stateLabel.left
+                            anchors.rightMargin: Theme.spacingM
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 3
+
+                            StyledText {
+                                width: parent.width
+                                text: modelData.application
+                                color: Theme.surfaceText
+                                font.pixelSize: Theme.fontSizeMedium
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+
+                            StyledText {
+                                width: parent.width
+                                text: modelData.media
+                                color: Theme.surfaceVariantText
+                                font.pixelSize: Theme.fontSizeSmall
+                                elide: Text.ElideRight
+                            }
+
+                            StyledText {
+                                width: parent.width
+                                text: (modelData.pid ? "PID " + modelData.pid : modelData.binary) + (modelData.muted ? "  ·  muted" : "")
+                                color: Theme.surfaceVariantText
+                                font.pixelSize: Theme.fontSizeSmall
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        StyledText {
+                            id: stateLabel
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spacingM
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.active ? "ACTIVE" : root.timeText(modelData.lastSeen)
+                            color: modelData.active ? Theme.primary : Theme.surfaceVariantText
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.weight: modelData.active ? Font.Bold : Font.Normal
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    popoutWidth: 440
+    popoutHeight: 470
+}

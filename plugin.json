@@ -1,0 +1,13 @@
+{
+    "id": "audioOutputMonitor",
+    "name": "Audio Output Monitor",
+    "description": "Shows applications currently or recently using audio output",
+    "version": "1.0.0",
+    "author": "thiswod",
+    "type": "widget",
+    "capabilities": ["dankbar-widget"],
+    "component": "./AudioOutputMonitor.qml",
+    "icon": "graphic_eq",
+    "dependencies": ["pactl"],
+    "permissions": []
+}

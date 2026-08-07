@@ -1,0 +1,30 @@
+# Audio Output Monitor for DankMaterialShell
+
+A DankBar widget that shows applications currently or recently using audio output through PipeWire/PulseAudio.
+
+## Features
+
+- Displays the number of active audio applications in DankBar
+- Shows application name, media stream, PID, mute state, and activity time
+- Retains recent activity so short notification sounds can be identified afterward
+- Refreshes immediately from `pactl subscribe`, with periodic polling as a fallback
+- Supports horizontal and vertical DankBar layouts
+
+## Requirements
+
+- DankMaterialShell
+- PipeWire or PulseAudio with `pactl`
+
+## Installation
+
+```bash
+git clone https://github.com/thiswod/dank-audio-output-monitor.git \
+  ~/.config/DankMaterialShell/plugins/audioOutputMonitor
+dms restart
+```
+
+Open **Settings > Plugins**, enable **Audio Output Monitor**, then add `audioOutputMonitor` to a DankBar section under **Dank Status Bar > Widgets**.
+
+## Usage
+
+The bar pill displays `Audio` while idle and the number of active applications while audio is playing. Click it to inspect current and recent output activity. Use the refresh button to update immediately or the clear button to remove inactive history.
