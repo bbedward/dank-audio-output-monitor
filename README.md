@@ -7,6 +7,7 @@ A DankBar widget that shows applications currently or recently using audio outpu
 - Displays the number of active audio applications in DankBar
 - Shows application name, media stream, PID, mute state, and activity time
 - Retains recent activity so short notification sounds can be identified afterward
+- Resolves common Chromium audio helpers back to their host application, including Steam and QQ Music
 - Refreshes immediately from `pactl subscribe`, with periodic polling as a fallback
 - Supports horizontal and vertical DankBar layouts
 

@@ -21,6 +21,30 @@ PluginComponent {
         snapshotProcess.running = true;
     }
 
+    function applicationName(properties) {
+        const binary = String(properties["application.process.binary"] || "").toLowerCase();
+        const applicationId = String(properties["application.id"] || "").toLowerCase();
+        const aliases = {
+            "steamwebhelper": "Steam",
+            "steam": "Steam",
+            "qqmusic": "QQ Music",
+            "qq": "QQ",
+            "msedge": "Microsoft Edge",
+            "google-chrome": "Google Chrome",
+            "google-chrome-stable": "Google Chrome",
+            "deepchat.bin": "DeepChat",
+            "kiro": "Kiro"
+        };
+        const idAliases = {
+            "org.valvesoftware.steam": "Steam",
+            "com.tencent.qqmusic": "QQ Music",
+            "com.tencent.qq": "QQ",
+            "com.microsoft.edge": "Microsoft Edge"
+        };
+
+        return idAliases[applicationId] || aliases[binary] || properties["application.name"] || binary || "Unknown application";
+    }
+
     function updateStreams(output) {
         let snapshot;
         try {
@@ -40,7 +64,7 @@ PluginComponent {
             const properties = item.properties || {};
             const pid = properties["application.process.id"] || "";
             const binary = properties["application.process.binary"] || "";
-            const application = properties["application.name"] || binary || "Unknown application";
+            const application = applicationName(properties);
             const media = properties["media.name"] || properties["media.role"] || "Audio stream";
             const key = application + "\u0000" + pid;
             const active = !item.corked;
