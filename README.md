@@ -9,13 +9,13 @@ A DankBar widget that shows applications currently or recently using audio outpu
 - Retains recent activity so short notification sounds can be identified afterward
 - Resolves common Chromium audio helpers back to their host application, including Steam and QQ Music
 - Falls back to PipeWire node metadata for native applications such as Telegram that do not publish an application name
-- Refreshes immediately from `pactl subscribe`, with periodic polling as a fallback
+- Captures short-lived streams directly from `pw-mon` events, with periodic `pactl` polling for active-state reconciliation
 - Supports horizontal and vertical DankBar layouts
 
 ## Requirements
 
 - DankMaterialShell
-- PipeWire or PulseAudio with `pactl`
+- PipeWire with `pw-mon` and `pactl`
 
 ## Installation
 

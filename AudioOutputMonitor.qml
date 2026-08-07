@@ -105,6 +105,48 @@ PluginComponent {
         streams = streams.filter(stream => stream.active);
     }
 
+    function recordStream(properties) {
+        const now = Date.now();
+        const pid = properties["application.process.id"] || "";
+        const binary = properties["application.process.binary"] || "";
+        const application = applicationName(properties);
+        const media = properties["media.name"] || properties["media.role"] || "Audio stream";
+        const key = application + "\u0000" + pid;
+        const next = streams.map(stream => Object.assign({}, stream));
+        const index = next.findIndex(stream => stream.key === key);
+        const detected = {
+            key: key,
+            application: application,
+            binary: binary,
+            pid: pid,
+            media: media,
+            active: true,
+            muted: false,
+            lastSeen: now
+        };
+
+        if (index >= 0)
+            next[index] = Object.assign(next[index], detected);
+        else
+            next.unshift(detected);
+        streams = next.slice(0, 30);
+        activeCount = streams.filter(stream => stream.active).length;
+        requestRefresh();
+    }
+
+    function processPipeWireEvent(event) {
+        if (event.indexOf("added:") !== 0 || event.indexOf("PipeWire:Interface:Node") < 0 || event.indexOf("media.class = \"Stream/Output/Audio\"") < 0)
+            return;
+
+        const properties = {};
+        for (const line of event.split("\n")) {
+            const match = line.match(/^\s*([\w.-]+)\s*=\s*"(.*)"\s*$/);
+            if (match)
+                properties[match[1]] = match[2];
+        }
+        recordStream(properties);
+    }
+
     function timeText(timestamp) {
         if (!timestamp)
             return "";
@@ -139,14 +181,11 @@ PluginComponent {
     Process {
         id: eventProcess
         running: true
-        command: ["pactl", "subscribe"]
+        command: ["pw-mon", "-N", "-a", "-p"]
 
         stdout: SplitParser {
-            splitMarker: "\n"
-            onRead: data => {
-                if (data.indexOf("sink-input") >= 0)
-                    root.requestRefresh();
-            }
+            splitMarker: "\n\n"
+            onRead: data => root.processPipeWireEvent(data)
         }
 
         onExited: eventRestartTimer.restart()
