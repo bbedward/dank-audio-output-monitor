@@ -42,7 +42,7 @@ PluginComponent {
             "com.microsoft.edge": "Microsoft Edge"
         };
 
-        return idAliases[applicationId] || aliases[binary] || properties["application.name"] || binary || "Unknown application";
+        return idAliases[applicationId] || aliases[binary] || properties["application.name"] || properties["node.name"] || properties["device.description"] || binary || "Unknown application";
     }
 
     function updateStreams(output) {
