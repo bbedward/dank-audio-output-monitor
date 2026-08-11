@@ -12,12 +12,16 @@ PluginComponent {
     property int activeCount: 0
     property bool pactlAvailable: true
     property bool refreshPending: false
+    property double currentTime: Date.now()
+    property double snapshotStartedAt: 0
+    property var nodeStreamKeys: ({})
 
     function requestRefresh() {
         if (snapshotProcess.running) {
             refreshPending = true;
             return;
         }
+        snapshotStartedAt = Date.now();
         snapshotProcess.running = true;
     }
 
@@ -62,7 +66,10 @@ PluginComponent {
         const now = Date.now();
         const previous = {};
         for (const stream of streams)
-            previous[stream.key] = Object.assign({}, stream, { active: false });
+            previous[stream.key] = Object.assign({}, stream, {
+                wasActive: stream.active,
+                active: false
+            });
 
         for (const item of snapshot) {
             const properties = item.properties || {};
@@ -75,11 +82,14 @@ PluginComponent {
             const existing = previous[key];
 
             if (existing) {
-                existing.active = existing.active || active;
+                const activeLongEnough = now - (existing.firstObservedAt || now) >= 1000;
+                const snapshotCanActivate = active && activeLongEnough && (existing.lifecycleChangedAt || 0) <= snapshotStartedAt;
+                if (snapshotCanActivate)
+                    existing.active = true;
                 existing.muted = Boolean(item.mute);
                 existing.media = media;
                 existing.binary = binary;
-                if (active)
+                if (snapshotCanActivate)
                     existing.lastSeen = now;
             } else {
                 previous[key] = {
@@ -88,14 +98,22 @@ PluginComponent {
                     binary: binary,
                     pid: pid,
                     media: media,
-                    active: active,
+                    active: false,
                     muted: Boolean(item.mute),
-                    lastSeen: now
+                    lastSeen: now,
+                    lifecycleChangedAt: 0,
+                    firstObservedAt: now,
+                    nodeIds: []
                 };
             }
         }
 
         let next = Object.keys(previous).map(key => previous[key]);
+        for (const stream of next) {
+            if (stream.wasActive && !stream.active)
+                stream.lastSeen = now;
+            delete stream.wasActive;
+        }
         next.sort((a, b) => {
             if (a.active !== b.active)
                 return a.active ? -1 : 1;
@@ -109,7 +127,7 @@ PluginComponent {
         streams = streams.filter(stream => stream.active);
     }
 
-    function recordStream(properties) {
+    function recordStream(properties, nodeId) {
         const now = Date.now();
         const pid = properties["application.process.id"] || "";
         const binary = properties["application.process.binary"] || "";
@@ -124,21 +142,66 @@ PluginComponent {
             binary: binary,
             pid: pid,
             media: media,
-            active: true,
+            active: false,
             muted: false,
-            lastSeen: now
+            lastSeen: now,
+            lifecycleChangedAt: now,
+            firstObservedAt: now,
+            nodeIds: nodeId ? [nodeId] : []
         };
 
-        if (index >= 0)
+        if (index >= 0) {
+            const nodeIds = next[index].nodeIds || [];
+            if (nodeId && nodeIds.indexOf(nodeId) < 0)
+                nodeIds.push(nodeId);
+            detected.nodeIds = nodeIds;
             next[index] = Object.assign(next[index], detected);
-        else
+        } else {
             next.unshift(detected);
+        }
+        if (nodeId) {
+            const keys = Object.assign({}, nodeStreamKeys);
+            keys[nodeId] = key;
+            nodeStreamKeys = keys;
+        }
         streams = next.slice(0, 30);
         activeCount = streams.filter(stream => stream.active).length;
         requestRefresh();
     }
 
+    function removeStreamNode(nodeId) {
+        const key = nodeStreamKeys[nodeId];
+        if (!key)
+            return;
+
+        const now = Date.now();
+        const keys = Object.assign({}, nodeStreamKeys);
+        delete keys[nodeId];
+        nodeStreamKeys = keys;
+
+        const next = streams.map(stream => Object.assign({}, stream));
+        const index = next.findIndex(stream => stream.key === key);
+        if (index < 0)
+            return;
+
+        next[index].nodeIds = (next[index].nodeIds || []).filter(id => id !== nodeId);
+        if (next[index].nodeIds.length === 0) {
+            next[index].active = false;
+            next[index].lastSeen = now;
+            next[index].lifecycleChangedAt = now;
+        }
+        streams = next;
+        activeCount = streams.filter(stream => stream.active).length;
+        requestRefresh();
+    }
+
     function processPipeWireEvent(event) {
+        const idMatch = event.match(/^\s*id:\s*(\d+)/m);
+        const nodeId = idMatch ? idMatch[1] : "";
+        if (event.indexOf("removed:") === 0) {
+            removeStreamNode(nodeId);
+            return;
+        }
         if (event.indexOf("added:") !== 0 || event.indexOf("PipeWire:Interface:Node") < 0 || event.indexOf("media.class = \"Stream/Output/Audio\"") < 0)
             return;
 
@@ -148,13 +211,13 @@ PluginComponent {
             if (match)
                 properties[match[1]] = match[2];
         }
-        recordStream(properties);
+        recordStream(properties, nodeId);
     }
 
     function timeText(timestamp) {
         if (!timestamp)
             return "";
-        const elapsed = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+        const elapsed = Math.max(0, Math.floor((currentTime - timestamp) / 1000));
         if (elapsed < 5)
             return "just now";
         if (elapsed < 60)
@@ -209,10 +272,10 @@ PluginComponent {
     }
 
     Timer {
-        interval: 10000
-        running: root.streams.length > 0
+        interval: 1000
+        running: true
         repeat: true
-        onTriggered: root.streams = root.streams.slice()
+        onTriggered: root.currentTime = Date.now()
     }
 
     Component.onCompleted: requestRefresh()
