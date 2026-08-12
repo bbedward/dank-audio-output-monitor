@@ -13,15 +13,15 @@ PluginComponent {
     property bool pactlAvailable: true
     property bool refreshPending: false
     property double currentTime: Date.now()
-    property double snapshotStartedAt: 0
     property var nodeStreamKeys: ({})
+    property var candidateStreams: ({})
+    property var activityProbes: ({})
 
     function requestRefresh() {
         if (snapshotProcess.running) {
             refreshPending = true;
             return;
         }
-        snapshotStartedAt = Date.now();
         snapshotProcess.running = true;
     }
 
@@ -63,57 +63,17 @@ PluginComponent {
             return;
         }
 
-        const now = Date.now();
-        const previous = {};
-        for (const stream of streams)
-            previous[stream.key] = Object.assign({}, stream, {
-                wasActive: stream.active,
-                active: false
-            });
-
+        const next = streams.map(stream => Object.assign({}, stream));
         for (const item of snapshot) {
             const properties = item.properties || {};
             const pid = properties["application.process.id"] || "";
-            const binary = properties["application.process.binary"] || "";
             const application = applicationName(properties);
-            const media = properties["media.name"] || properties["media.role"] || "Audio stream";
             const key = application + "\u0000" + pid;
-            const active = !item.corked;
-            const existing = previous[key];
-
-            if (existing) {
-                const activeLongEnough = now - (existing.firstObservedAt || now) >= 1000;
-                const snapshotCanActivate = active && activeLongEnough && (existing.lifecycleChangedAt || 0) <= snapshotStartedAt;
-                if (snapshotCanActivate)
-                    existing.active = true;
-                existing.muted = Boolean(item.mute);
-                existing.media = media;
-                existing.binary = binary;
-                if (snapshotCanActivate)
-                    existing.lastSeen = now;
-            } else {
-                previous[key] = {
-                    key: key,
-                    application: application,
-                    binary: binary,
-                    pid: pid,
-                    media: media,
-                    active: false,
-                    muted: Boolean(item.mute),
-                    lastSeen: now,
-                    lifecycleChangedAt: 0,
-                    firstObservedAt: now,
-                    nodeIds: []
-                };
-            }
+            const index = next.findIndex(stream => stream.key === key);
+            if (index >= 0)
+                next[index].muted = Boolean(item.mute);
         }
 
-        let next = Object.keys(previous).map(key => previous[key]);
-        for (const stream of next) {
-            if (stream.wasActive && !stream.active)
-                stream.lastSeen = now;
-            delete stream.wasActive;
-        }
         next.sort((a, b) => {
             if (a.active !== b.active)
                 return a.active ? -1 : 1;
@@ -142,11 +102,10 @@ PluginComponent {
             binary: binary,
             pid: pid,
             media: media,
-            active: false,
+            active: true,
             muted: false,
             lastSeen: now,
             lifecycleChangedAt: now,
-            firstObservedAt: now,
             nodeIds: nodeId ? [nodeId] : []
         };
 
@@ -166,19 +125,14 @@ PluginComponent {
         }
         streams = next.slice(0, 30);
         activeCount = streams.filter(stream => stream.active).length;
-        requestRefresh();
     }
 
-    function removeStreamNode(nodeId) {
+    function deactivateStreamNode(nodeId) {
         const key = nodeStreamKeys[nodeId];
         if (!key)
             return;
 
         const now = Date.now();
-        const keys = Object.assign({}, nodeStreamKeys);
-        delete keys[nodeId];
-        nodeStreamKeys = keys;
-
         const next = streams.map(stream => Object.assign({}, stream));
         const index = next.findIndex(stream => stream.key === key);
         if (index < 0)
@@ -192,7 +146,66 @@ PluginComponent {
         }
         streams = next;
         activeCount = streams.filter(stream => stream.active).length;
-        requestRefresh();
+    }
+
+    function handleActivity(nodeId, active) {
+        if (active) {
+            const candidate = candidateStreams[nodeId];
+            if (candidate)
+                recordStream(candidate, nodeId);
+        } else {
+            deactivateStreamNode(nodeId);
+        }
+    }
+
+    function removeStreamNode(nodeId) {
+        deactivateStreamNode(nodeId);
+
+        const keys = Object.assign({}, nodeStreamKeys);
+        delete keys[nodeId];
+        nodeStreamKeys = keys;
+
+        const candidates = Object.assign({}, candidateStreams);
+        delete candidates[nodeId];
+        candidateStreams = candidates;
+
+        const probes = Object.assign({}, activityProbes);
+        const probe = probes[nodeId];
+        delete probes[nodeId];
+        activityProbes = probes;
+        if (probe)
+            probe.running = false;
+    }
+
+    function probeExited(nodeId) {
+        deactivateStreamNode(nodeId);
+
+        const candidates = Object.assign({}, candidateStreams);
+        delete candidates[nodeId];
+        candidateStreams = candidates;
+
+        const probes = Object.assign({}, activityProbes);
+        delete probes[nodeId];
+        activityProbes = probes;
+    }
+
+    function startActivityProbe(nodeId, properties) {
+        const streamIndex = properties["object.serial"] || "";
+        if (!nodeId || !streamIndex)
+            return;
+
+        const candidates = Object.assign({}, candidateStreams);
+        candidates[nodeId] = properties;
+        candidateStreams = candidates;
+
+        const probe = activityProbeComponent.createObject(root, {
+            nodeId: nodeId,
+            streamIndex: streamIndex
+        });
+        const probes = Object.assign({}, activityProbes);
+        probes[nodeId] = probe;
+        activityProbes = probes;
+        probe.running = true;
     }
 
     function processPipeWireEvent(event) {
@@ -211,7 +224,7 @@ PluginComponent {
             if (match)
                 properties[match[1]] = match[2];
         }
-        recordStream(properties, nodeId);
+        startActivityProbe(nodeId, properties);
     }
 
     function timeText(timestamp) {
@@ -241,6 +254,28 @@ PluginComponent {
             if (root.refreshPending) {
                 root.refreshPending = false;
                 Qt.callLater(root.requestRefresh);
+            }
+        }
+    }
+
+    Component {
+        id: activityProbeComponent
+
+        Process {
+            id: probe
+            property string nodeId: ""
+            property string streamIndex: ""
+
+            command: ["python3", "-c", "import signal,struct,subprocess,sys,time\nidx=sys.argv[1]\np=subprocess.Popen(['parec','--raw','--format=s16le','--channels=1','--rate=8000','--latency-msec=50','--monitor-stream='+idx],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)\ndef stop(*_):\n p.terminate();sys.exit(0)\nsignal.signal(signal.SIGTERM,stop)\nsignal.signal(signal.SIGINT,stop)\nactive=False\nsilent=time.monotonic()\nwhile True:\n data=p.stdout.read(800)\n if not data: break\n samples=struct.unpack('<%dh'%(len(data)//2),data)\n loud=max(map(abs,samples),default=0)>160\n now=time.monotonic()\n if loud:\n  silent=now\n  if not active:\n   active=True;print('1',flush=True)\n elif active and now-silent>=0.75:\n  active=False;print('0',flush=True)\nif active: print('0',flush=True)\np.terminate()", streamIndex]
+
+            stdout: SplitParser {
+                splitMarker: "\n"
+                onRead: data => root.handleActivity(probe.nodeId, data.trim() === "1")
+            }
+
+            onExited: {
+                root.probeExited(nodeId);
+                destroy();
             }
         }
     }

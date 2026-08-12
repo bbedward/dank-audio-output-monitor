@@ -11,14 +11,14 @@ A DankBar widget that shows applications currently or recently using audio outpu
 - Falls back to PipeWire node metadata for native applications such as Telegram that do not publish an application name
 - Captures short-lived streams directly from `pw-mon` events, with periodic `pactl` polling for active-state reconciliation
 - Tracks PipeWire node removal so paused or closed streams leave ACTIVE state immediately
-- Confirms a stream persists before marking it ACTIVE, avoiding startup/prewarm false positives
+- Samples each stream's PCM data and records it only after detecting real non-silent audio
 - Updates relative activity times continuously while the popout is open
 - Supports horizontal and vertical DankBar layouts
 
 ## Requirements
 
 - DankMaterialShell
-- PipeWire with `pw-mon` and `pactl`
+- PipeWire with `pw-mon`, `pactl`, `parec`, and Python 3
 
 ## Installation
 
